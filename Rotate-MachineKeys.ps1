@@ -239,7 +239,8 @@ foreach ($g in $targets) {
     foreach ($p in $toRestart) {
         if ((Get-WebAppPoolState -Name $p).Value -eq 'Started') {
             Write-Host "Restarting $p"
-            Restart-WebAppPool -Name $p -Confirm:$false
+            try { Restart-WebAppPool -Name $p -ErrorAction Stop }
+            catch { Write-Warning "Could not restart ${p}: $($_.Exception.Message). Restart it manually so it picks up a new key." }
         }
         else {
             Write-Host "$p is not started; it will use a new key when it starts."
