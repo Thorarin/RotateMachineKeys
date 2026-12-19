@@ -1,5 +1,8 @@
+# Copyright (c) 2026 Marcel Veldhuizen
+# SPDX-License-Identifier: MIT
 #Requires -Version 5.1
 #Requires -RunAsAdministrator
+
 <#
 .SYNOPSIS
     Rotates auto-generated ASP.NET (.NET Framework 4.x) machine keys by deleting the stored
@@ -25,7 +28,8 @@
  
 .PARAMETER CompareWith
     An inventory CSV from an earlier run. Adds a column showing whether each pool's
-    fingerprint changed since then.
+    fingerprint changed since then. With this parameter the script only reports and
+    never rotates.
  
 .EXAMPLE
     .\Rotate-MachineKeys.ps1 -WhatIf
@@ -36,8 +40,12 @@
     Rotates. Asks for confirmation per identity (answer A for "Yes to All").
  
 .EXAMPLE
-    .\Rotate-MachineKeys.ps1 -WhatIf -CompareWith .\machinekeys-20261219-131500.csv
-    After browsing the sites: checks that every rotated fingerprint has changed.
+    .\Rotate-MachineKeys.ps1 -CompareWith .\machinekeys-20261219-131500.csv
+    After browsing the sites: checks that every rotated fingerprint has changed (report only).
+ 
+.NOTES
+    Copyright (c) 2026 Marcel Veldhuizen
+    Licensed under the MIT License. See LICENSE in the project root.
 #>
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
 param(
@@ -163,10 +171,14 @@ if ($CompareWith) {
     Import-Csv -LiteralPath $CompareWith | ForEach-Object { $previous[$_.Pool] = $_.Fingerprint }
     foreach ($p in $pools) {
         $old = if ($previous.ContainsKey($p.Pool)) { $previous[$p.Pool] } else { '' }
-        $status = if (-not $old) { '' }
-                  elseif (-not $p.Fingerprint) { 'no key yet' }
-                  elseif ($p.Fingerprint -eq $old) { 'UNCHANGED' }
-                  else { 'rotated' }
+        $status = if ($old -and -not $p.Fingerprint) {
+                      # A pool that doesn't use auto-generation never gets a new secret, and doesn't need one
+                      if ($p.UsesAutoGenKey) { 'no key yet' } else { 'removed (not used)' }
+                  }
+                  elseif ($old -and $p.Fingerprint -eq $old) { 'UNCHANGED' }
+                  elseif ($old) { 'rotated' }
+                  elseif ($p.Fingerprint) { 'new since report' }
+                  else { '' }
         $p | Add-Member -NotePropertyName PreviousFingerprint -NotePropertyValue $old
         $p | Add-Member -NotePropertyName RotationStatus -NotePropertyValue $status
     }
@@ -188,7 +200,7 @@ if ($pools | Where-Object Runtime -eq 'v2.0') {
 }
 $explicit = @($pools | Where-Object UsesExplicitKey | ForEach-Object { $_.Pool })
 if ($explicit.Count) {
-    Write-Warning "Pools with apps that use an explicit machineKey (rotate those in web.config / Octopus): $($explicit -join ', ')"
+    Write-Warning "Pools with apps that use an explicit machineKey (rotate those in web.config): $($explicit -join ', ')"
 }
 $noKey = @($pools | Where-Object { $_.UsesAutoGenKey -and -not $_.Fingerprint })
 foreach ($p in $noKey) {
@@ -199,6 +211,12 @@ foreach ($p in $noKey) {
 #endregion
  
 #region ---- Rotation (per identity) -----------------------------------------------------------
+if ($CompareWith) {
+    # Verification mode: the fingerprints now present are the new keys, so never rotate them again here
+    Write-Host 'Comparison only (-CompareWith): nothing was rotated.' -ForegroundColor Cyan
+    return
+}
+ 
 $targets = @($pools | Where-Object { $_.Sid -and $_.Fingerprint } | Group-Object Sid)
 if ($targets.Count -eq 0) {
     Write-Host 'No stored auto-generated machine keys found. Nothing to rotate.' -ForegroundColor Green
@@ -251,6 +269,6 @@ foreach ($g in $targets) {
  
 Write-Host ''
 Write-Host "Rotated $rotated of $($targets.Count) identities. New keys are generated on the first request to each pool." -ForegroundColor Cyan
-Write-Host "To verify: browse the sites, then run: .\Rotate-MachineKeys.ps1 -WhatIf -CompareWith '$ReportPath'" -ForegroundColor Cyan
+Write-Host "To verify: browse the sites, then run: .\Rotate-MachineKeys.ps1 -CompareWith '$ReportPath'" -ForegroundColor Cyan
 #endregion
  
